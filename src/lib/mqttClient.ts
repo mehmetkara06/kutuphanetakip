@@ -1,0 +1,169 @@
+import mqtt, { type MqttClient } from 'mqtt';
+import {
+  MQTT_DEFAULTS,
+  type MqttConnectionState,
+  type MqttTelemetryPayload,
+  type NfcMqttPayload,
+  type RawMqttPacket,
+} from '../types/library';
+
+export interface MqttHandlers {
+  onStatusChange: (status: MqttConnectionState, detail?: string) => void;
+  onTelemetry: (payload: MqttTelemetryPayload, packet: RawMqttPacket) => void;
+  onNfcMessage: (payload: NfcMqttPayload, packet: RawMqttPacket) => void;
+  onRawPacket: (packet: RawMqttPacket) => void;
+}
+
+export class LibraryMqttService {
+  private client: MqttClient | null = null;
+  private handlers: MqttHandlers;
+  private brokerUrl: string;
+
+  constructor(handlers: MqttHandlers, brokerUrl = MQTT_DEFAULTS.brokerUrl) {
+    this.handlers = handlers;
+    this.brokerUrl = brokerUrl;
+  }
+
+  connect(): void {
+    this.disconnect();
+    this.handlers.onStatusChange('connecting', 'HiveMQ WSS sunucusuna bağlanılıyor...');
+
+    const clientId = `duzce_kutuphane_panel_${Math.random().toString(16).slice(2, 10)}`;
+
+    const client = mqtt.connect(this.brokerUrl, {
+      clientId,
+      clean: true,
+      connectTimeout: 10000,
+      reconnectPeriod: 4000,
+      keepalive: 30,
+    });
+
+    this.client = client;
+
+    client.on('connect', () => {
+      this.handlers.onStatusChange('connected', this.brokerUrl);
+      client.subscribe(
+        [MQTT_DEFAULTS.wildcardTelemetryTopic, MQTT_DEFAULTS.wildcardNfcTopic],
+        { qos: 0 },
+        (err) => {
+          if (err) {
+            this.handlers.onStatusChange('error', `Abonelik hatası: ${err.message}`);
+          }
+        }
+      );
+    });
+
+    client.on('reconnect', () => {
+      this.handlers.onStatusChange('reconnecting', 'Bağlantı yenileniyor...');
+    });
+
+    client.on('offline', () => {
+      this.handlers.onStatusChange('disconnected', 'Broker çevrimdışı');
+    });
+
+    client.on('close', () => {
+      if (this.client === client) {
+        this.handlers.onStatusChange('disconnected', 'Bağlantı kapandı');
+      }
+    });
+
+    client.on('error', (err) => {
+      this.handlers.onStatusChange('error', err.message || 'MQTT bağlantı hatası');
+    });
+
+    client.on('message', (topic, messageBuffer) => {
+      const raw = messageBuffer.toString('utf-8').trim();
+      const timestamp = Date.now();
+      const id = `${timestamp}-${Math.random().toString(36).slice(2, 7)}`;
+
+      try {
+        const parsed = JSON.parse(raw);
+
+        if (topic.endsWith('/durum') && typeof parsed.masa === 'number') {
+          const telemetry: MqttTelemetryPayload = {
+            masa: Math.round(parsed.masa),
+            radar: parsed.radar ? 1 : 0,
+            ses: Math.max(0, Math.round(Number(parsed.ses) || 0)),
+          };
+          const packet: RawMqttPacket = {
+            id,
+            topic,
+            raw,
+            timestamp,
+            parsed: telemetry,
+            kind: 'telemetry',
+          };
+          this.handlers.onRawPacket(packet);
+          this.handlers.onTelemetry(telemetry, packet);
+          return;
+        }
+
+        if (topic.endsWith('/nfc') && typeof parsed.masa === 'number' && typeof parsed.action === 'string') {
+          const nfcPayload: NfcMqttPayload = {
+            masa: Math.round(parsed.masa),
+            action: parsed.action,
+            durationMinutes: parsed.durationMinutes,
+            note: parsed.note,
+            timestamp: parsed.timestamp || timestamp,
+          };
+          const packet: RawMqttPacket = {
+            id,
+            topic,
+            raw,
+            timestamp,
+            parsed: nfcPayload,
+            kind: 'nfc',
+          };
+          this.handlers.onRawPacket(packet);
+          this.handlers.onNfcMessage(nfcPayload, packet);
+          return;
+        }
+
+        this.handlers.onRawPacket({
+          id,
+          topic,
+          raw,
+          timestamp,
+          kind: 'other',
+        });
+      } catch {
+        this.handlers.onRawPacket({
+          id,
+          topic,
+          raw,
+          timestamp,
+          kind: 'other',
+        });
+      }
+    });
+  }
+
+  publishThreshold(threshold: number): void {
+    if (!this.client?.connected) return;
+    const payload = JSON.stringify({ esik: threshold, timestamp: Date.now() });
+    this.client.publish(MQTT_DEFAULTS.thresholdCommandTopic, payload, { qos: 0 });
+  }
+
+  publishNfcAction(payload: NfcMqttPayload): boolean {
+    if (!this.client?.connected) return false;
+    const topic = `${MQTT_DEFAULTS.topicPrefix}/masa${payload.masa}/nfc`;
+    this.client.publish(topic, JSON.stringify({ ...payload, timestamp: Date.now() }), { qos: 0 });
+    return true;
+  }
+
+  publishTestTelemetry(payload: MqttTelemetryPayload): boolean {
+    if (!this.client?.connected) return false;
+    const topic = `${MQTT_DEFAULTS.topicPrefix}/masa${payload.masa}/durum`;
+    this.client.publish(topic, JSON.stringify(payload), { qos: 0 });
+    return true;
+  }
+
+  disconnect(): void {
+    if (this.client) {
+      const old = this.client;
+      this.client = null;
+      old.removeAllListeners();
+      old.end(true);
+    }
+  }
+}
