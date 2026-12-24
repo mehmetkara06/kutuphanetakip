@@ -63,6 +63,14 @@ export interface SupabaseEventRow {
   created_at: string;
 }
 
+export interface SupabaseBreakRow {
+  table_id: number;
+  is_on_break: boolean;
+  break_started_at: string | null;
+  break_ends_at: string | null;
+  updated_at: string;
+}
+
 export function mapEventTitle(type: LibraryEventType): string {
   switch (type) {
     case 'noise_violation':
@@ -180,6 +188,19 @@ export async function fetchRecentSupabaseEvents(
 
     if (error || !data) return [];
     return (data as SupabaseEventRow[]).map(rowToLibraryEvent);
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchSupabaseBreaks(
+  client: SupabaseClient | null
+): Promise<SupabaseBreakRow[]> {
+  if (!client) return [];
+  try {
+    const { data, error } = await client.from('table_breaks').select('*');
+    if (error || !data) return [];
+    return data as SupabaseBreakRow[];
   } catch {
     return [];
   }

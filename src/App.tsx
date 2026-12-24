@@ -11,6 +11,7 @@ import { LibraryMqttService } from './lib/mqttClient';
 import {
   createLibrarySupabaseClient,
   fetchRecentSupabaseEvents,
+  fetchSupabaseBreaks,
   insertSupabaseEvent,
   loadSupabaseConfig,
   mapEventTitle,
@@ -18,6 +19,7 @@ import {
   rowToLibraryEvent,
   saveSupabaseConfig,
   upsertSupabaseBreak,
+  type SupabaseBreakRow,
   type SupabaseEventRow,
 } from './lib/supabaseClient';
 import {
@@ -164,10 +166,16 @@ function createInitialTables(): TableState[] {
 
 function getNfcRouteFromUrl(): { isNfcView: boolean; tableId: number } {
   const params = new URLSearchParams(window.location.search);
-  const pathMatch = window.location.pathname.match(/^\/nfc\/(\d+)\/?$/i);
+  const pathMatch = window.location.pathname.match(/\/nfc\/(\d+)\/?$/i);
+  const hashMatch = window.location.hash.match(/nfc=(\d+)/i);
 
   if (pathMatch) {
     const id = Number(pathMatch[1]);
+    return { isNfcView: true, tableId: id >= 1 && id <= 50 ? id : 1 };
+  }
+
+  if (hashMatch) {
+    const id = Number(hashMatch[1]);
     return { isNfcView: true, tableId: id >= 1 && id <= 50 ? id : 1 };
   }
 
@@ -200,6 +208,10 @@ export const App: React.FC = () => {
   const [events, setEvents] = useState<LibraryEvent[]>([]);
   const [simulationEnabled, setSimulationEnabled] = useState<boolean>(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState<boolean>(false);
+  const [nfcDeliveryFeedback, setNfcDeliveryFeedback] = useState<{
+    status: 'sending' | 'sent' | 'queued';
+    text: string;
+  } | null>(null);
 
   const [supabaseConfig, setSupabaseConfig] = useState<SupabaseConfig>(() =>
     loadSupabaseConfig()
@@ -327,7 +339,8 @@ export const App: React.FC = () => {
   const applyNfcAction = useCallback(
     (payload: NfcMqttPayload, source: 'nfc' | 'mqtt' | 'supabase' = 'nfc') => {
       const ts = payload.timestamp || Date.now();
-      const dedupeKey = `${payload.masa}-${payload.action}-${Math.floor(ts / 1000)}`;
+      const dedupeKey =
+        payload.id || `${payload.masa}-${payload.action}-${Math.floor(ts / 1000)}`;
       if (processedNfcIdsRef.current.has(dedupeKey)) {
         return;
       }
@@ -430,17 +443,40 @@ export const App: React.FC = () => {
   );
 
   const handleSendNfcFromTagPage = useCallback(
-    (payload: NfcMqttPayload) => {
+    (payload: NfcMqttPayload, label: string) => {
       const enriched: NfcMqttPayload = {
         ...payload,
+        id: payload.id || `nfc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         timestamp: payload.timestamp || Date.now(),
       };
+
       applyNfcAction(enriched, 'nfc');
-      mqttServiceRef.current?.publishNfcAction(enriched);
+
       try {
         broadcastRef.current?.postMessage({ type: 'nfc', payload: enriched });
       } catch {
         // ignore if BroadcastChannel unavailable
+      }
+
+      const publishState = mqttServiceRef.current?.publishNfcAction(enriched, (ok) => {
+        if (ok) {
+          setNfcDeliveryFeedback({
+            status: 'sent',
+            text: `${label} — Kütüphane paneline iletildi.`,
+          });
+        }
+      });
+
+      if (publishState === 'queued') {
+        setNfcDeliveryFeedback({
+          status: 'queued',
+          text: `Bağlantı kuruluyor, "${label}" kuyruğa alındı...`,
+        });
+      } else {
+        setNfcDeliveryFeedback({
+          status: 'sending',
+          text: `${label} gönderiliyor...`,
+        });
       }
     },
     [applyNfcAction]
@@ -509,8 +545,35 @@ export const App: React.FC = () => {
       });
     });
 
+    const applyBreakRow = (row: SupabaseBreakRow) => {
+      setTables((prev) =>
+        prev.map((t) =>
+          t.id === row.table_id
+            ? {
+                ...t,
+                isOnBreak: row.is_on_break,
+                breakStartedAt: row.break_started_at
+                  ? new Date(row.break_started_at).getTime()
+                  : null,
+                breakEndsAt: row.break_ends_at
+                  ? new Date(row.break_ends_at).getTime()
+                  : null,
+                overtimeAlerted: false,
+              }
+            : t
+        )
+      );
+    };
+
+    fetchSupabaseBreaks(client).then((rows) => {
+      if (!active || rows.length === 0) return;
+      for (const row of rows) {
+        applyBreakRow(row);
+      }
+    });
+
     const channel = client
-      .channel('library_events_realtime')
+      .channel('library_realtime')
       .on(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'library_events' },
@@ -521,6 +584,15 @@ export const App: React.FC = () => {
             if (prev.some((e) => e.id === mapped.id)) return prev;
             return [mapped, ...prev].slice(0, 100);
           });
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'table_breaks' },
+        (change) => {
+          if (change.new && typeof (change.new as SupabaseBreakRow).table_id === 'number') {
+            applyBreakRow(change.new as SupabaseBreakRow);
+          }
         }
       )
       .subscribe();
@@ -676,12 +748,17 @@ export const App: React.FC = () => {
     };
   }, [tables, noiseThreshold, events]);
 
-  // NFC page opens ONLY when accessed via desk NFC tag URL (?nfc=1, ?view=nfc&masa=1, or /nfc/1)
+  // NFC page opens ONLY when accessed via desk NFC tag URL (?nfc=1, ?view=nfc&masa=1, #nfc=1, or .../nfc/1)
   if (nfcRoute.isNfcView) {
+    const currentTable = tables.find((t) => t.id === nfcRoute.tableId);
     return (
       <StudentNfcPage
         tableId={nfcRoute.tableId}
-        mqttConnected={mqttStatus === 'connected'}
+        table={currentTable}
+        now={now}
+        mqttStatus={mqttStatus}
+        deliveryFeedback={nfcDeliveryFeedback}
+        onReconnectMqtt={() => mqttServiceRef.current?.connect()}
         onSendAction={handleSendNfcFromTagPage}
       />
     );

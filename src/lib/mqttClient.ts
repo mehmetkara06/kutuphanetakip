@@ -14,10 +14,16 @@ export interface MqttHandlers {
   onRawPacket: (packet: RawMqttPacket) => void;
 }
 
+interface QueuedNfcPublish {
+  payload: NfcMqttPayload;
+  onDelivered?: (ok: boolean) => void;
+}
+
 export class LibraryMqttService {
   private client: MqttClient | null = null;
   private handlers: MqttHandlers;
   private brokerUrl: string;
+  private pendingNfcQueue: QueuedNfcPublish[] = [];
 
   constructor(handlers: MqttHandlers, brokerUrl = MQTT_DEFAULTS.brokerUrl) {
     this.handlers = handlers;
@@ -28,13 +34,13 @@ export class LibraryMqttService {
     this.disconnect();
     this.handlers.onStatusChange('connecting', 'HiveMQ WSS sunucusuna bağlanılıyor...');
 
-    const clientId = `duzce_kutuphane_panel_${Math.random().toString(16).slice(2, 10)}`;
+    const clientId = `duzce_kutuphane_${Math.random().toString(16).slice(2, 10)}`;
 
     const client = mqtt.connect(this.brokerUrl, {
       clientId,
       clean: true,
       connectTimeout: 10000,
-      reconnectPeriod: 4000,
+      reconnectPeriod: 3000,
       keepalive: 30,
     });
 
@@ -44,13 +50,16 @@ export class LibraryMqttService {
       this.handlers.onStatusChange('connected', this.brokerUrl);
       client.subscribe(
         [MQTT_DEFAULTS.wildcardTelemetryTopic, MQTT_DEFAULTS.wildcardNfcTopic],
-        { qos: 0 },
+        { qos: 1 },
         (err) => {
           if (err) {
             this.handlers.onStatusChange('error', `Abonelik hatası: ${err.message}`);
           }
         }
       );
+
+      // Flush any NFC actions pressed before WSS finished connecting
+      this.flushPendingNfc();
     });
 
     client.on('reconnect', () => {
@@ -98,8 +107,13 @@ export class LibraryMqttService {
           return;
         }
 
-        if (topic.endsWith('/nfc') && typeof parsed.masa === 'number' && typeof parsed.action === 'string') {
+        if (
+          topic.endsWith('/nfc') &&
+          typeof parsed.masa === 'number' &&
+          typeof parsed.action === 'string'
+        ) {
           const nfcPayload: NfcMqttPayload = {
+            id: typeof parsed.id === 'string' ? parsed.id : undefined,
             masa: Math.round(parsed.masa),
             action: parsed.action,
             durationMinutes: parsed.durationMinutes,
@@ -138,17 +152,40 @@ export class LibraryMqttService {
     });
   }
 
+  private flushPendingNfc(): void {
+    if (!this.client?.connected || this.pendingNfcQueue.length === 0) return;
+    const items = [...this.pendingNfcQueue];
+    this.pendingNfcQueue = [];
+    for (const item of items) {
+      this.publishNfcAction(item.payload, item.onDelivered);
+    }
+  }
+
   publishThreshold(threshold: number): void {
     if (!this.client?.connected) return;
     const payload = JSON.stringify({ esik: threshold, timestamp: Date.now() });
     this.client.publish(MQTT_DEFAULTS.thresholdCommandTopic, payload, { qos: 0 });
   }
 
-  publishNfcAction(payload: NfcMqttPayload): boolean {
-    if (!this.client?.connected) return false;
-    const topic = `${MQTT_DEFAULTS.topicPrefix}/masa${payload.masa}/nfc`;
-    this.client.publish(topic, JSON.stringify({ ...payload, timestamp: Date.now() }), { qos: 0 });
-    return true;
+  publishNfcAction(
+    payload: NfcMqttPayload,
+    onDelivered?: (ok: boolean) => void
+  ): 'sent' | 'queued' {
+    const normalized: NfcMqttPayload = {
+      ...payload,
+      timestamp: payload.timestamp || Date.now(),
+    };
+
+    if (!this.client?.connected) {
+      this.pendingNfcQueue.push({ payload: normalized, onDelivered });
+      return 'queued';
+    }
+
+    const topic = `${MQTT_DEFAULTS.topicPrefix}/masa${normalized.masa}/nfc`;
+    this.client.publish(topic, JSON.stringify(normalized), { qos: 1 }, (err) => {
+      onDelivered?.(!err);
+    });
+    return 'sent';
   }
 
   publishTestTelemetry(payload: MqttTelemetryPayload): boolean {

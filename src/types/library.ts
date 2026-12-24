@@ -9,6 +9,7 @@ export interface MqttTelemetryPayload {
 }
 
 export interface NfcMqttPayload {
+  id?: string;
   masa: number;
   action: 'break_start' | 'break_return' | 'nfc_noise_report' | 'nfc_fault_report';
   durationMinutes?: number;
