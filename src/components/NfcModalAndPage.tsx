@@ -11,6 +11,7 @@ import {
   WifiOff,
   Wrench,
 } from 'lucide-react';
+import { generateUuid } from '../lib/supabaseClient';
 import {
   formatCountdown,
   type MqttConnectionState,
@@ -38,6 +39,7 @@ export const StudentNfcPage: React.FC<StudentNfcPageProps> = ({
   onSendAction,
 }) => {
   const [note, setNote] = useState('');
+  const [cooldown, setCooldown] = useState(false);
 
   const isConnected = mqttStatus === 'connected';
   const isConnecting = mqttStatus === 'connecting' || mqttStatus === 'reconnecting';
@@ -52,9 +54,13 @@ export const StudentNfcPage: React.FC<StudentNfcPageProps> = ({
     label: string,
     durationMinutes?: number
   ) => {
+    if (cooldown) return;
+    setCooldown(true);
+    window.setTimeout(() => setCooldown(false), 700);
+
     onSendAction(
       {
-        id: `nfc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        id: generateUuid(),
         masa: tableId,
         action,
         durationMinutes,

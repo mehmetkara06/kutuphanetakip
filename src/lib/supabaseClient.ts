@@ -110,26 +110,41 @@ export function rowToLibraryEvent(row: SupabaseEventRow): LibraryEvent {
   };
 }
 
+export function generateUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
 export async function insertSupabaseEvent(
   client: SupabaseClient | null,
-  event: Omit<LibraryEvent, 'id' | 'title' | 'source' | 'requiresAction'>
+  event: Omit<LibraryEvent, 'title' | 'source' | 'requiresAction'>
 ): Promise<string | null> {
   if (!client) return null;
   try {
     const { data, error } = await client
       .from('library_events')
-      .insert({
-        table_id: event.tableId,
-        event_type: event.type,
-        message: event.message,
-        sound_level: event.soundLevel ?? null,
-        resolved: event.resolved,
-      })
+      .upsert(
+        {
+          id: event.id,
+          table_id: event.tableId,
+          event_type: event.type,
+          message: event.message,
+          sound_level: event.soundLevel ?? null,
+          resolved: event.resolved,
+        },
+        { onConflict: 'id', ignoreDuplicates: true }
+      )
       .select('id')
-      .single();
+      .maybeSingle();
 
     if (error) return null;
-    return data?.id ?? null;
+    return data?.id ?? event.id;
   } catch {
     return null;
   }

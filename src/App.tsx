@@ -12,6 +12,7 @@ import {
   createLibrarySupabaseClient,
   fetchRecentSupabaseEvents,
   fetchSupabaseBreaks,
+  generateUuid,
   insertSupabaseEvent,
   loadSupabaseConfig,
   mapEventTitle,
@@ -236,30 +237,45 @@ export const App: React.FC = () => {
   }, [tables]);
 
   const pushEvent = useCallback(
-    (eventInput: Omit<LibraryEvent, 'id' | 'title'>, persistToSupabase = true) => {
-      const localId = `ev-${eventInput.timestamp}-${Math.random().toString(36).slice(2, 7)}`;
+    (
+      eventInput: Omit<LibraryEvent, 'id' | 'title'> & { id?: string },
+      persistToSupabase = true
+    ) => {
+      const eventId =
+        eventInput.id &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(eventInput.id)
+          ? eventInput.id
+          : generateUuid();
+
       const fullEvent: LibraryEvent = {
         ...eventInput,
-        id: localId,
+        id: eventId,
         title: mapEventTitle(eventInput.type),
       };
 
-      setEvents((prev) => [fullEvent, ...prev].slice(0, 100));
+      setEvents((prev) => {
+        // Strict dedupe by UUID or identical event within 3 seconds
+        const isDuplicate = prev.some(
+          (e) =>
+            e.id === fullEvent.id ||
+            (e.tableId === fullEvent.tableId &&
+              e.type === fullEvent.type &&
+              e.message === fullEvent.message &&
+              Math.abs(e.timestamp - fullEvent.timestamp) < 3000)
+        );
+        if (isDuplicate) return prev;
+        return [fullEvent, ...prev].slice(0, 100);
+      });
 
       if (persistToSupabase && supabaseRef.current) {
         insertSupabaseEvent(supabaseRef.current, {
+          id: fullEvent.id,
           tableId: fullEvent.tableId,
           type: fullEvent.type,
           message: fullEvent.message,
           soundLevel: fullEvent.soundLevel,
           timestamp: fullEvent.timestamp,
           resolved: fullEvent.resolved,
-        }).then((dbId) => {
-          if (dbId) {
-            setEvents((prev) =>
-              prev.map((e) => (e.id === localId ? { ...e, id: dbId } : e))
-            );
-          }
         });
       }
     },
@@ -316,7 +332,7 @@ export const App: React.FC = () => {
         });
       });
 
-      if (payload.ses >= threshold) {
+      if (!nfcRoute.isNfcView && payload.ses >= threshold) {
         const lastAlert = lastNoiseAlertByTableRef.current[payload.masa] ?? 0;
         if (ts - lastAlert >= NOISE_LOG_COOLDOWN_MS) {
           lastNoiseAlertByTableRef.current[payload.masa] = ts;
@@ -333,14 +349,14 @@ export const App: React.FC = () => {
         }
       }
     },
-    [pushEvent]
+    [pushEvent, nfcRoute.isNfcView]
   );
 
   const applyNfcAction = useCallback(
     (payload: NfcMqttPayload, source: 'nfc' | 'mqtt' | 'supabase' = 'nfc') => {
       const ts = payload.timestamp || Date.now();
-      const dedupeKey =
-        payload.id || `${payload.masa}-${payload.action}-${Math.floor(ts / 1000)}`;
+      const eventId = payload.id || generateUuid();
+      const dedupeKey = payload.id || `${payload.masa}-${payload.action}-${Math.floor(ts / 3000)}`;
       if (processedNfcIdsRef.current.has(dedupeKey)) {
         return;
       }
@@ -370,6 +386,7 @@ export const App: React.FC = () => {
         upsertSupabaseBreak(supabaseRef.current, payload.masa, true, ts, endsAt);
 
         pushEvent({
+          id: eventId,
           tableId: payload.masa,
           type: 'break_start',
           message: `NFC ile ${mins} dakikalık mola başlatıldı.`,
@@ -399,6 +416,7 @@ export const App: React.FC = () => {
         upsertSupabaseBreak(supabaseRef.current, payload.masa, false, null, null);
 
         pushEvent({
+          id: eventId,
           tableId: payload.masa,
           type: 'break_return',
           message: `Öğrenci NFC okutarak masaya döndü.`,
@@ -412,6 +430,7 @@ export const App: React.FC = () => {
 
       if (payload.action === 'nfc_noise_report') {
         pushEvent({
+          id: eventId,
           tableId: payload.masa,
           type: 'nfc_noise_report',
           message: payload.note
@@ -427,6 +446,7 @@ export const App: React.FC = () => {
 
       if (payload.action === 'nfc_fault_report') {
         pushEvent({
+          id: eventId,
           tableId: payload.masa,
           type: 'nfc_fault_report',
           message: payload.note
@@ -446,7 +466,7 @@ export const App: React.FC = () => {
     (payload: NfcMqttPayload, label: string) => {
       const enriched: NfcMqttPayload = {
         ...payload,
-        id: payload.id || `nfc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        id: payload.id || generateUuid(),
         timestamp: payload.timestamp || Date.now(),
       };
 
@@ -581,7 +601,15 @@ export const App: React.FC = () => {
           const row = change.new as SupabaseEventRow;
           const mapped = rowToLibraryEvent(row);
           setEvents((prev) => {
-            if (prev.some((e) => e.id === mapped.id)) return prev;
+            const isDuplicate = prev.some(
+              (e) =>
+                e.id === mapped.id ||
+                (e.tableId === mapped.tableId &&
+                  e.type === mapped.type &&
+                  e.message === mapped.message &&
+                  Math.abs(e.timestamp - mapped.timestamp) < 3000)
+            );
+            if (isDuplicate) return prev;
             return [mapped, ...prev].slice(0, 100);
           });
         }
@@ -619,7 +647,7 @@ export const App: React.FC = () => {
         )
         .map((t) => t.id);
 
-      if (expiredTableIds.length > 0) {
+      if (!nfcRoute.isNfcView && expiredTableIds.length > 0) {
         const expiredSet = new Set(expiredTableIds);
         setTables((prev) =>
           prev.map((t) =>
@@ -642,7 +670,7 @@ export const App: React.FC = () => {
     }, 1000);
 
     return () => window.clearInterval(interval);
-  }, [pushEvent]);
+  }, [pushEvent, nfcRoute.isNfcView]);
 
   // Simulator loop (controlled from Settings modal or bottom data bar; real live MQTT always takes priority)
   useEffect(() => {
