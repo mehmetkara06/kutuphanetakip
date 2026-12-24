@@ -3,6 +3,11 @@ import type { LibraryEvent, LibraryEventType, SupabaseConfig } from '../types/li
 
 const STORAGE_KEY = 'akilli_kutuphane_supabase_config';
 
+const DEFAULT_SUPABASE_CONFIG: SupabaseConfig = {
+  url: 'https://mjbzcuknrsnkyyznqmrm.supabase.co',
+  anonKey: 'sb_publishable_QJtDg8N1sgVCGZBpWcCo1g_TIgDwWAX',
+};
+
 export function loadSupabaseConfig(): SupabaseConfig {
   const envUrl = import.meta.env.VITE_SUPABASE_URL || '';
   const envKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
@@ -23,7 +28,7 @@ export function loadSupabaseConfig(): SupabaseConfig {
     return { url: envUrl.trim(), anonKey: envKey.trim() };
   }
 
-  return { url: '', anonKey: '' };
+  return DEFAULT_SUPABASE_CONFIG;
 }
 
 export function saveSupabaseConfig(config: SupabaseConfig): void {
