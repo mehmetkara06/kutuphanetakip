@@ -126,11 +126,39 @@ export function generateUuid(): string {
   });
 }
 
+export interface SupabaseWriteResult {
+  ok: boolean;
+  id?: string;
+  error?: string;
+}
+
+export async function checkSupabaseConnection(
+  client: SupabaseClient | null
+): Promise<{ ok: boolean; error?: string }> {
+  if (!client) return { ok: false, error: 'Supabase yapılandırılmamış' };
+  try {
+    const { error } = await client
+      .from('library_events')
+      .select('id')
+      .limit(1);
+
+    if (error) {
+      return { ok: false, error: error.message };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Bağlantı hatası',
+    };
+  }
+}
+
 export async function insertSupabaseEvent(
   client: SupabaseClient | null,
   event: Omit<LibraryEvent, 'title' | 'source' | 'requiresAction'>
-): Promise<string | null> {
-  if (!client) return null;
+): Promise<SupabaseWriteResult> {
+  if (!client) return { ok: false, error: 'Supabase bağlı değil' };
   try {
     const { data, error } = await client
       .from('library_events')
@@ -148,10 +176,13 @@ export async function insertSupabaseEvent(
       .select('id')
       .maybeSingle();
 
-    if (error) return null;
-    return data?.id ?? event.id;
-  } catch {
-    return null;
+    if (error) return { ok: false, error: error.message };
+    return { ok: true, id: data?.id ?? event.id };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Kayıt hatası',
+    };
   }
 }
 
@@ -180,18 +211,23 @@ export async function upsertSupabaseBreak(
   isOnBreak: boolean,
   breakStartedAt: number | null,
   breakEndsAt: number | null
-): Promise<void> {
-  if (!client) return;
+): Promise<SupabaseWriteResult> {
+  if (!client) return { ok: false, error: 'Supabase bağlı değil' };
   try {
-    await client.from('table_breaks').upsert({
+    const { error } = await client.from('table_breaks').upsert({
       table_id: tableId,
       is_on_break: isOnBreak,
       break_started_at: breakStartedAt ? new Date(breakStartedAt).toISOString() : null,
       break_ends_at: breakEndsAt ? new Date(breakEndsAt).toISOString() : null,
       updated_at: new Date().toISOString(),
     });
-  } catch {
-    // ignore if offline
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Mola kayıt hatası',
+    };
   }
 }
 

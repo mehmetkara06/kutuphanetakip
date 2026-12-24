@@ -9,6 +9,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { TableGrid } from './components/TableGrid';
 import { LibraryMqttService } from './lib/mqttClient';
 import {
+  checkSupabaseConnection,
   createLibrarySupabaseClient,
   fetchRecentSupabaseEvents,
   fetchSupabaseBreaks,
@@ -209,8 +210,11 @@ export const App: React.FC = () => {
   const [events, setEvents] = useState<LibraryEvent[]>([]);
   const [simulationEnabled, setSimulationEnabled] = useState<boolean>(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState<boolean>(false);
+  const [supabaseStatus, setSupabaseStatus] = useState<
+    'checking' | 'connected' | 'error'
+  >('checking');
   const [nfcDeliveryFeedback, setNfcDeliveryFeedback] = useState<{
-    status: 'sending' | 'sent' | 'queued';
+    status: 'sending' | 'sent' | 'error';
     text: string;
   } | null>(null);
 
@@ -463,13 +467,21 @@ export const App: React.FC = () => {
   );
 
   const handleSendNfcFromTagPage = useCallback(
-    (payload: NfcMqttPayload, label: string) => {
+    async (payload: NfcMqttPayload, label: string) => {
+      const ts = payload.timestamp || Date.now();
+      const eventId = payload.id || generateUuid();
       const enriched: NfcMqttPayload = {
         ...payload,
-        id: payload.id || generateUuid(),
-        timestamp: payload.timestamp || Date.now(),
+        id: eventId,
+        timestamp: ts,
       };
 
+      setNfcDeliveryFeedback({
+        status: 'sending',
+        text: `${label} gönderiliyor...`,
+      });
+
+      // Update local state immediately (without duplicating Supabase write below)
       applyNfcAction(enriched, 'nfc');
 
       try {
@@ -478,8 +490,12 @@ export const App: React.FC = () => {
         // ignore if BroadcastChannel unavailable
       }
 
-      const publishState = mqttServiceRef.current?.publishNfcAction(enriched, (ok) => {
-        if (ok) {
+      let delivered = false;
+
+      // 1. MQTT publish (instant if port 8884 is open on network)
+      mqttServiceRef.current?.publishNfcAction(enriched, (ok) => {
+        if (ok && !delivered) {
+          delivered = true;
           setNfcDeliveryFeedback({
             status: 'sent',
             text: `${label} — Kütüphane paneline iletildi.`,
@@ -487,16 +503,65 @@ export const App: React.FC = () => {
         }
       });
 
-      if (publishState === 'queued') {
-        setNfcDeliveryFeedback({
-          status: 'queued',
-          text: `Bağlantı kuruluyor, "${label}" kuyruğa alındı...`,
+      // 2. Primary reliable HTTPS (port 443) delivery via Supabase
+      if (supabaseRef.current) {
+        let breakOk = true;
+        if (enriched.action === 'break_start') {
+          const mins = enriched.durationMinutes ?? 15;
+          const res = await upsertSupabaseBreak(
+            supabaseRef.current,
+            enriched.masa,
+            true,
+            ts,
+            ts + Math.round(mins * 60_000)
+          );
+          breakOk = res.ok;
+        } else if (enriched.action === 'break_return') {
+          const res = await upsertSupabaseBreak(
+            supabaseRef.current,
+            enriched.masa,
+            false,
+            null,
+            null
+          );
+          breakOk = res.ok;
+        }
+
+        const eventMessage =
+          enriched.action === 'break_start'
+            ? `NFC ile ${enriched.durationMinutes ?? 15} dakikalık mola başlatıldı.`
+            : enriched.action === 'break_return'
+            ? 'Öğrenci NFC okutarak masaya döndü.'
+            : enriched.action === 'nfc_noise_report'
+            ? enriched.note
+              ? `Öğrenci gürültü ihbarı: "${enriched.note}"`
+              : 'NFC üzerinden gürültü ihbarı gönderildi.'
+            : enriched.note
+            ? `Arıza ihbarı: "${enriched.note}"`
+            : 'NFC üzerinden arıza ihbarı gönderildi.';
+
+        const evRes = await insertSupabaseEvent(supabaseRef.current, {
+          id: eventId,
+          tableId: enriched.masa,
+          type: enriched.action,
+          message: eventMessage,
+          timestamp: ts,
+          resolved: false,
         });
-      } else {
-        setNfcDeliveryFeedback({
-          status: 'sending',
-          text: `${label} gönderiliyor...`,
-        });
+
+        if (evRes.ok && breakOk) {
+          delivered = true;
+          setSupabaseStatus('connected');
+          setNfcDeliveryFeedback({
+            status: 'sent',
+            text: `${label} — Kütüphane paneline iletildi.`,
+          });
+        } else if (!delivered) {
+          setNfcDeliveryFeedback({
+            status: 'error',
+            text: `Gönderilemedi: ${evRes.error || 'Bağlantı hatası'}`,
+          });
+        }
       }
     },
     [applyNfcAction]
@@ -552,45 +617,72 @@ export const App: React.FC = () => {
     supabaseRef.current = client;
     setSupabaseClient(client);
 
-    if (!client) return;
+    if (!client) {
+      setSupabaseStatus('error');
+      return;
+    }
 
     let active = true;
+    setSupabaseStatus('checking');
 
-    fetchRecentSupabaseEvents(client).then((rows) => {
-      if (!active || rows.length === 0) return;
-      setEvents((prev) => {
-        const existingIds = new Set(prev.map((e) => e.id));
-        const merged = [...rows.filter((r) => !existingIds.has(r.id)), ...prev];
-        return merged.sort((a, b) => b.timestamp - a.timestamp).slice(0, 100);
-      });
+    checkSupabaseConnection(client).then((res) => {
+      if (!active) return;
+      setSupabaseStatus(res.ok ? 'connected' : 'error');
     });
 
+    const syncFromSupabase = () => {
+      fetchRecentSupabaseEvents(client).then((rows) => {
+        if (!active || rows.length === 0) return;
+        setEvents((prev) => {
+          const prevMap = new Map(prev.map((e) => [e.id, e]));
+          for (const row of rows) {
+            const existing = prevMap.get(row.id);
+            if (!existing) {
+              prevMap.set(row.id, row);
+            } else if (row.resolved && !existing.resolved) {
+              prevMap.set(row.id, { ...existing, resolved: true, resolvedAt: row.resolvedAt });
+            }
+          }
+          return Array.from(prevMap.values())
+            .sort((a, b) => b.timestamp - a.timestamp)
+            .slice(0, 100);
+        });
+      });
+
+      fetchSupabaseBreaks(client).then((rows) => {
+        if (!active || rows.length === 0) return;
+        for (const row of rows) {
+          applyBreakRow(row);
+        }
+      });
+    };
+
     const applyBreakRow = (row: SupabaseBreakRow) => {
+      const nextBreakEndsAt = row.break_ends_at
+        ? new Date(row.break_ends_at).getTime()
+        : null;
       setTables((prev) =>
-        prev.map((t) =>
-          t.id === row.table_id
-            ? {
-                ...t,
-                isOnBreak: row.is_on_break,
-                breakStartedAt: row.break_started_at
-                  ? new Date(row.break_started_at).getTime()
-                  : null,
-                breakEndsAt: row.break_ends_at
-                  ? new Date(row.break_ends_at).getTime()
-                  : null,
-                overtimeAlerted: false,
-              }
-            : t
-        )
+        prev.map((t) => {
+          if (t.id !== row.table_id) return t;
+          const isSameBreak =
+            t.isOnBreak === row.is_on_break && t.breakEndsAt === nextBreakEndsAt;
+          return {
+            ...t,
+            isOnBreak: row.is_on_break,
+            breakStartedAt: row.break_started_at
+              ? new Date(row.break_started_at).getTime()
+              : null,
+            breakEndsAt: nextBreakEndsAt,
+            overtimeAlerted: isSameBreak ? t.overtimeAlerted : false,
+          };
+        })
       );
     };
 
-    fetchSupabaseBreaks(client).then((rows) => {
-      if (!active || rows.length === 0) return;
-      for (const row of rows) {
-        applyBreakRow(row);
-      }
-    });
+    syncFromSupabase();
+
+    // Periodic lightweight sync over HTTPS 443 in case WebSocket/MQTT is blocked on mobile/campus Wi-Fi
+    const syncInterval = window.setInterval(syncFromSupabase, 5000);
 
     const channel = client
       .channel('library_realtime')
@@ -627,6 +719,7 @@ export const App: React.FC = () => {
 
     return () => {
       active = false;
+      window.clearInterval(syncInterval);
       client.removeChannel(channel);
     };
   }, [supabaseConfig]);
@@ -785,8 +878,17 @@ export const App: React.FC = () => {
         table={currentTable}
         now={now}
         mqttStatus={mqttStatus}
+        supabaseStatus={supabaseStatus}
         deliveryFeedback={nfcDeliveryFeedback}
-        onReconnectMqtt={() => mqttServiceRef.current?.connect()}
+        onRetryConnection={() => {
+          mqttServiceRef.current?.connect();
+          if (supabaseRef.current) {
+            setSupabaseStatus('checking');
+            checkSupabaseConnection(supabaseRef.current).then((res) => {
+              setSupabaseStatus(res.ok ? 'connected' : 'error');
+            });
+          }
+        }}
         onSendAction={handleSendNfcFromTagPage}
       />
     );

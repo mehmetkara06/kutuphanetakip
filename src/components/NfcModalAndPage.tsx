@@ -24,8 +24,9 @@ interface StudentNfcPageProps {
   table: TableState | undefined;
   now: number;
   mqttStatus: MqttConnectionState;
-  deliveryFeedback: { status: 'sending' | 'sent' | 'queued'; text: string } | null;
-  onReconnectMqtt: () => void;
+  supabaseStatus: 'checking' | 'connected' | 'error';
+  deliveryFeedback: { status: 'sending' | 'sent' | 'error'; text: string } | null;
+  onRetryConnection: () => void;
   onSendAction: (payload: NfcMqttPayload, label: string) => void;
 }
 
@@ -34,15 +35,22 @@ export const StudentNfcPage: React.FC<StudentNfcPageProps> = ({
   table,
   now,
   mqttStatus,
+  supabaseStatus,
   deliveryFeedback,
-  onReconnectMqtt,
+  onRetryConnection,
   onSendAction,
 }) => {
   const [note, setNote] = useState('');
   const [cooldown, setCooldown] = useState(false);
 
-  const isConnected = mqttStatus === 'connected';
-  const isConnecting = mqttStatus === 'connecting' || mqttStatus === 'reconnecting';
+  const isMqttConnected = mqttStatus === 'connected';
+  const isSupabaseConnected = supabaseStatus === 'connected';
+  const isConnected = isSupabaseConnected || isMqttConnected;
+  const isConnecting =
+    !isConnected &&
+    (supabaseStatus === 'checking' ||
+      mqttStatus === 'connecting' ||
+      mqttStatus === 'reconnecting');
 
   const isOnBreak = Boolean(table?.isOnBreak);
   const remainingMs =
@@ -104,7 +112,7 @@ export const StudentNfcPage: React.FC<StudentNfcPageProps> = ({
             {!isConnected && !isConnecting && (
               <button
                 type="button"
-                onClick={onReconnectMqtt}
+                onClick={onRetryConnection}
                 className="ml-0.5 rounded-full p-0.5 hover:bg-black/5"
                 title="Yeniden bağlan"
               >
@@ -152,8 +160,9 @@ export const StudentNfcPage: React.FC<StudentNfcPageProps> = ({
         <div className="space-y-2.5">
           <button
             type="button"
+            disabled={cooldown}
             onClick={() => send('break_start', '15 dk Mola Başlatıldı', 15)}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#2563EB] px-4 py-3.5 text-sm font-semibold text-white transition active:scale-[0.99] hover:bg-[#1D4ED8]"
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#2563EB] px-4 py-3.5 text-sm font-semibold text-white transition active:scale-[0.99] hover:bg-[#1D4ED8] disabled:opacity-60"
           >
             <Clock className="h-4 w-4" />
             <span>{isOnBreak ? 'Molayı 15 dk Yenile' : '15 dk Mola Başlat'}</span>
@@ -161,8 +170,9 @@ export const StudentNfcPage: React.FC<StudentNfcPageProps> = ({
 
           <button
             type="button"
+            disabled={cooldown}
             onClick={() => send('break_return', 'Masaya Dönüş Bildirildi')}
-            className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] px-4 py-3.5 text-sm font-semibold text-[#047857] transition active:scale-[0.99] hover:bg-[#D1FAE5]"
+            className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] px-4 py-3.5 text-sm font-semibold text-[#047857] transition active:scale-[0.99] hover:bg-[#D1FAE5] disabled:opacity-60"
           >
             <RotateCcw className="h-4 w-4" />
             <span>Döndüm</span>
@@ -171,8 +181,9 @@ export const StudentNfcPage: React.FC<StudentNfcPageProps> = ({
           <div className="grid grid-cols-2 gap-2.5 pt-1">
             <button
               type="button"
+              disabled={cooldown}
               onClick={() => send('nfc_noise_report', 'Gürültü İhbarı Gönderildi')}
-              className="flex flex-col items-center gap-1.5 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-3 py-3 text-xs font-semibold text-[#B45309] transition active:scale-[0.99] hover:bg-[#FEF3C7]"
+              className="flex flex-col items-center gap-1.5 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-3 py-3 text-xs font-semibold text-[#B45309] transition active:scale-[0.99] hover:bg-[#FEF3C7] disabled:opacity-60"
             >
               <AlertTriangle className="h-4 w-4" />
               <span>Gürültü İhbarı</span>
@@ -180,8 +191,9 @@ export const StudentNfcPage: React.FC<StudentNfcPageProps> = ({
 
             <button
               type="button"
+              disabled={cooldown}
               onClick={() => send('nfc_fault_report', 'Arıza İhbarı Gönderildi')}
-              className="flex flex-col items-center gap-1.5 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 py-3 text-xs font-semibold text-[#B91C1C] transition active:scale-[0.99] hover:bg-[#FEE2E2]"
+              className="flex flex-col items-center gap-1.5 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 py-3 text-xs font-semibold text-[#B91C1C] transition active:scale-[0.99] hover:bg-[#FEE2E2] disabled:opacity-60"
             >
               <Wrench className="h-4 w-4" />
               <span>Arıza İhbarı</span>
@@ -204,11 +216,15 @@ export const StudentNfcPage: React.FC<StudentNfcPageProps> = ({
             className={`flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
               deliveryFeedback.status === 'sent'
                 ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]'
+                : deliveryFeedback.status === 'error'
+                ? 'border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]'
                 : 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]'
             }`}
           >
             {deliveryFeedback.status === 'sent' ? (
               <CheckCircle2 className="h-4 w-4 shrink-0" />
+            ) : deliveryFeedback.status === 'error' ? (
+              <AlertTriangle className="h-4 w-4 shrink-0" />
             ) : (
               <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
             )}
