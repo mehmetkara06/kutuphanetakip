@@ -29,9 +29,9 @@
            │  Topic: mehmet_duzce_kutuphane/masa1/durum
            │  JSON : {"masa": 1, "radar": 0/1, "ses": 0..4095}
            ▼
-  [ broker.hivemq.com ] (Ücretsiz Açık MQTT Broker)
+  [ broker.emqx.io ] (Ücretsiz Kararlı MQTT Broker)
            │
-           │  MQTT WebSocket (wss://broker.hivemq.com:8884/mqtt)
+           │  MQTT WebSocket (wss://broker.emqx.io:8084/mqtt)
            ▼
   [ Kütüphaneci Web Paneli (React / TypeScript / GitHub Pages) ]
            │
@@ -108,8 +108,8 @@
 | Parametre | Değer |
 | :--- | :--- |
 | **Wi-Fi Gereksinimi** | `2.4 GHz` + `WPA2-Personal` (Telefon Hotspot) |
-| **MQTT Broker (ESP32)** | `broker.hivemq.com` · Port `1883` · Kütüphane: `PubSubClient` |
-| **MQTT Broker (Web)** | `wss://broker.hivemq.com:8884/mqtt` (SSL/TLS aktif) |
+| **MQTT Broker (ESP32)** | `broker.emqx.io` · Port `1883` · Kütüphane: `PubSubClient` *(Yedek: `broker.hivemq.com`)* |
+| **MQTT Broker (Web)** | `wss://broker.emqx.io:8084/mqtt` (SSL/TLS aktif) |
 | **Sensör Topic'i** | `mehmet_duzce_kutuphane/masa1/durum` |
 | **NFC Topic'i** | `mehmet_duzce_kutuphane/masa1/nfc` |
 | **JSON Formatı** | `{"masa": 1, "radar": 1, "ses": 420}` |

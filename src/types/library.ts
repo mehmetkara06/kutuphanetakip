@@ -76,8 +76,23 @@ export interface SupabaseConfig {
   anonKey: string;
 }
 
+export const MQTT_BROKERS = [
+  {
+    id: 'emqx',
+    label: 'EMQX (Önerilen · Hızlı)',
+    url: 'wss://broker.emqx.io:8084/mqtt',
+    espHost: 'broker.emqx.io',
+  },
+  {
+    id: 'hivemq',
+    label: 'HiveMQ (Yedek)',
+    url: 'wss://broker.hivemq.com:8884/mqtt',
+    espHost: 'broker.hivemq.com',
+  },
+] as const;
+
 export const MQTT_DEFAULTS = {
-  brokerUrl: import.meta.env.VITE_MQTT_BROKER_URL || 'wss://broker.hivemq.com:8884/mqtt',
+  brokerUrl: import.meta.env.VITE_MQTT_BROKER_URL || 'wss://broker.emqx.io:8084/mqtt',
   topicPrefix: import.meta.env.VITE_MQTT_TOPIC_PREFIX || 'mehmet_duzce_kutuphane',
   primaryTopic: `${import.meta.env.VITE_MQTT_TOPIC_PREFIX || 'mehmet_duzce_kutuphane'}/masa1/durum`,
   wildcardTelemetryTopic: `${import.meta.env.VITE_MQTT_TOPIC_PREFIX || 'mehmet_duzce_kutuphane'}/+/durum`,

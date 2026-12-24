@@ -7,7 +7,11 @@ import { NoiseControlPanel } from './components/NoiseControlPanel';
 import { RawMqttFooter } from './components/RawMqttFooter';
 import { SettingsModal } from './components/SettingsModal';
 import { TableGrid } from './components/TableGrid';
-import { LibraryMqttService } from './lib/mqttClient';
+import {
+  LibraryMqttService,
+  loadMqttBrokerUrl,
+  saveMqttBrokerUrl,
+} from './lib/mqttClient';
 import {
   checkSupabaseConnection,
   createLibrarySupabaseClient,
@@ -204,6 +208,7 @@ export const App: React.FC = () => {
   const [now, setNow] = useState<number>(() => Date.now());
 
   const [mqttStatus, setMqttStatus] = useState<MqttConnectionState>('connecting');
+  const [mqttBrokerUrl, setMqttBrokerUrl] = useState<string>(() => loadMqttBrokerUrl());
   const [lastPacket, setLastPacket] = useState<RawMqttPacket | null>(null);
   const [recentPackets, setRecentPackets] = useState<RawMqttPacket[]>([]);
   const [packetCount, setPacketCount] = useState<number>(0);
@@ -569,22 +574,25 @@ export const App: React.FC = () => {
 
   // Live MQTT connection
   useEffect(() => {
-    const service = new LibraryMqttService({
-      onStatusChange: (status) => {
-        setMqttStatus(status);
+    const service = new LibraryMqttService(
+      {
+        onStatusChange: (status) => {
+          setMqttStatus(status);
+        },
+        onRawPacket: (packet) => {
+          setLastPacket(packet);
+          setPacketCount((c) => c + 1);
+          setRecentPackets((prev) => [packet, ...prev].slice(0, 60));
+        },
+        onTelemetry: (payload, packet) => {
+          applyTelemetry(payload, true, packet);
+        },
+        onNfcMessage: (payload) => {
+          applyNfcAction(payload, 'mqtt');
+        },
       },
-      onRawPacket: (packet) => {
-        setLastPacket(packet);
-        setPacketCount((c) => c + 1);
-        setRecentPackets((prev) => [packet, ...prev].slice(0, 60));
-      },
-      onTelemetry: (payload, packet) => {
-        applyTelemetry(payload, true, packet);
-      },
-      onNfcMessage: (payload) => {
-        applyNfcAction(payload, 'mqtt');
-      },
-    });
+      mqttBrokerUrl
+    );
 
     mqttServiceRef.current = service;
     service.connect();
@@ -593,7 +601,7 @@ export const App: React.FC = () => {
       service.disconnect();
       mqttServiceRef.current = null;
     };
-  }, [applyTelemetry, applyNfcAction]);
+  }, [applyTelemetry, applyNfcAction, mqttBrokerUrl]);
 
   // Same-browser cross-tab NFC sync
   useEffect(() => {
@@ -844,6 +852,11 @@ export const App: React.FC = () => {
     setSupabaseConfig(cfg);
   };
 
+  const handleChangeMqttBroker = (url: string) => {
+    saveMqttBrokerUrl(url);
+    setMqttBrokerUrl(url);
+  };
+
   const stats = useMemo(() => {
     let empty = 0;
     let occupied = 0;
@@ -946,8 +959,10 @@ export const App: React.FC = () => {
         open={settingsModalOpen}
         config={supabaseConfig}
         supabaseConnected={Boolean(supabaseClient)}
+        mqttBrokerUrl={mqttBrokerUrl}
         simulationEnabled={simulationEnabled}
         onToggleSimulation={() => setSimulationEnabled((v) => !v)}
+        onChangeMqttBroker={handleChangeMqttBroker}
         onClose={() => setSettingsModalOpen(false)}
         onSaveSupabase={handleSaveSupabase}
       />

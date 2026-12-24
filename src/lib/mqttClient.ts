@@ -19,28 +19,55 @@ interface QueuedNfcPublish {
   onDelivered?: (ok: boolean) => void;
 }
 
+const MQTT_STORAGE_KEY = 'akilli_kutuphane_mqtt_broker';
+
+export function loadMqttBrokerUrl(): string {
+  try {
+    const saved = localStorage.getItem(MQTT_STORAGE_KEY);
+    if (saved && saved.startsWith('ws')) {
+      return saved.trim();
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return MQTT_DEFAULTS.brokerUrl;
+}
+
+export function saveMqttBrokerUrl(url: string): void {
+  try {
+    localStorage.setItem(MQTT_STORAGE_KEY, url.trim());
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export class LibraryMqttService {
   private client: MqttClient | null = null;
   private handlers: MqttHandlers;
   private brokerUrl: string;
   private pendingNfcQueue: QueuedNfcPublish[] = [];
 
-  constructor(handlers: MqttHandlers, brokerUrl = MQTT_DEFAULTS.brokerUrl) {
+  constructor(handlers: MqttHandlers, brokerUrl = loadMqttBrokerUrl()) {
     this.handlers = handlers;
     this.brokerUrl = brokerUrl;
   }
 
+  setBrokerUrl(url: string): void {
+    this.brokerUrl = url;
+    this.connect();
+  }
+
   connect(): void {
     this.disconnect();
-    this.handlers.onStatusChange('connecting', 'HiveMQ WSS sunucusuna bağlanılıyor...');
+    this.handlers.onStatusChange('connecting', `${this.brokerUrl} sunucusuna bağlanılıyor...`);
 
     const clientId = `duzce_kutuphane_${Math.random().toString(16).slice(2, 10)}`;
 
     const client = mqtt.connect(this.brokerUrl, {
       clientId,
       clean: true,
-      connectTimeout: 10000,
-      reconnectPeriod: 3000,
+      connectTimeout: 8000,
+      reconnectPeriod: 2000,
       keepalive: 30,
     });
 
@@ -50,7 +77,7 @@ export class LibraryMqttService {
       this.handlers.onStatusChange('connected', this.brokerUrl);
       client.subscribe(
         [MQTT_DEFAULTS.wildcardTelemetryTopic, MQTT_DEFAULTS.wildcardNfcTopic],
-        { qos: 1 },
+        { qos: 0 },
         (err) => {
           if (err) {
             this.handlers.onStatusChange('error', `Abonelik hatası: ${err.message}`);

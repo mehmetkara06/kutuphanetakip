@@ -1,7 +1,7 @@
 /*
  * Akıllı Kütüphane Masa Doluluk ve Gürültü Takip Sistemi — ESP32-S3 (Masa 1)
  * Donanım: ESP32-S3 + RCWL-0516 (GPIO 4) + MAX4466 (GPIO 5)
- * MQTT Broker: broker.hivemq.com (Port 1883)
+ * MQTT Broker: broker.emqx.io (Port 1883 — Web Paneli: wss://broker.emqx.io:8084/mqtt)
  * Topic: mehmet_duzce_kutuphane/masa1/durum
  */
 
@@ -12,8 +12,8 @@
 const char* WIFI_SSID = "WIFI_ADINIZ";
 const char* WIFI_PASS = "WIFI_SIFRENIZ";
 
-// MQTT Ayarları (dokunmana gerek yok)
-const char* MQTT_BROKER = "broker.hivemq.com";
+// MQTT Ayarları (EMQX — HiveMQ WSS reset sorununa karşı çok daha kararlı)
+const char* MQTT_BROKER = "broker.emqx.io";
 const int   MQTT_PORT   = 1883;
 const char* MQTT_TOPIC  = "mehmet_duzce_kutuphane/masa1/durum";
 
@@ -90,6 +90,9 @@ void setup() {
 }
 
 void loop() {
+  if (WiFi.status() != WL_CONNECTED) {
+    wifiBaglan();
+  }
   if (!client.connected()) {
     mqttBaglan();
   }

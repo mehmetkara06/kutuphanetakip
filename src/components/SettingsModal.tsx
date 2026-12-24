@@ -1,13 +1,15 @@
 import React, { useState } from 'react';
 import { Play, Save, Square, X } from 'lucide-react';
-import { MQTT_DEFAULTS, type SupabaseConfig } from '../types/library';
+import { MQTT_BROKERS, MQTT_DEFAULTS, type SupabaseConfig } from '../types/library';
 
 interface SettingsModalProps {
   open: boolean;
   config: SupabaseConfig;
   supabaseConnected: boolean;
+  mqttBrokerUrl: string;
   simulationEnabled: boolean;
   onToggleSimulation: () => void;
+  onChangeMqttBroker: (url: string) => void;
   onClose: () => void;
   onSaveSupabase: (config: SupabaseConfig) => void;
 }
@@ -16,8 +18,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   config,
   supabaseConnected,
+  mqttBrokerUrl,
   simulationEnabled,
   onToggleSimulation,
+  onChangeMqttBroker,
   onClose,
   onSaveSupabase,
 }) => {
@@ -95,9 +99,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
           </div>
 
-          <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 font-mono text-[11px] text-[#475569]">
-            <div>Broker: {MQTT_DEFAULTS.brokerUrl}</div>
-            <div className="mt-1">Topic: {MQTT_DEFAULTS.primaryTopic}</div>
+          {/* MQTT Broker Selector */}
+          <div className="space-y-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5">
+            <div className="text-xs font-semibold text-[#0F172A]">MQTT Sunucusu</div>
+            <div className="grid grid-cols-2 gap-2">
+              {MQTT_BROKERS.map((broker) => {
+                const active = mqttBrokerUrl === broker.url;
+                return (
+                  <button
+                    key={broker.id}
+                    type="button"
+                    onClick={() => onChangeMqttBroker(broker.url)}
+                    className={`rounded-xl border px-3 py-2 text-left text-xs transition ${
+                      active
+                        ? 'border-[#2563EB] bg-[#EFF6FF] font-semibold text-[#1D4ED8]'
+                        : 'border-[#E2E8F0] bg-white text-[#475569] hover:border-[#CBD5E1]'
+                    }`}
+                  >
+                    <div>{broker.label}</div>
+                    <div className="mt-0.5 font-mono text-[10px] opacity-80">
+                      {broker.espHost}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="font-mono text-[11px] text-[#64748B]">
+              Topic: {MQTT_DEFAULTS.primaryTopic}
+            </div>
           </div>
 
           <div className="space-y-3">
@@ -124,14 +153,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             <div>
               <label htmlFor="sb-key" className="mb-1 block text-xs text-[#64748B]">
-                Supabase Anon Key
+                Supabase Publishable / Anon Key
               </label>
               <input
                 id="sb-key"
                 type="password"
                 value={anonKey}
                 onChange={(e) => setAnonKey(e.target.value)}
-                placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+                placeholder="sb_publishable_..."
                 className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 font-mono text-xs text-[#0F172A] outline-none focus:border-[#2563EB]"
               />
             </div>
